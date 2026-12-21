@@ -344,6 +344,78 @@ public final class AccessibilityWindowController {
         return .restored(placedCount: placedCount, launchingCount: launchingCount)
     }
 
+    // MARK: - Hover Preview Calculations (Read-Only)
+
+    public func previewSlots(for preset: LayoutPreset, config: SillConfig) -> [PreviewSlot] {
+        guard permissionManager.isTrusted else { return [] }
+        let displays = currentDisplays()
+        guard let (_, snapshot) = focusedWindowSnapshot() else { return [] }
+
+        let result = layoutEngine.targetFrame(
+            for: snapshot,
+            preset: preset,
+            displays: displays,
+            config: config.layoutConfiguration
+        )
+        guard case let .applied(rect) = result else { return [] }
+
+        let appName = NSWorkspace.shared.frontmostApplication?.localizedName
+        let label = appName.map { "\(preset.displayName) • \($0)" } ?? preset.displayName
+        return [PreviewSlot(frame: rect, label: label, isPrimary: true)]
+    }
+
+    public func previewSlots(for mode: MultiWindowArrangement, config: SillConfig) -> [PreviewSlot] {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows(),
+              !context.windows.isEmpty
+        else {
+            return []
+        }
+
+        let managed = context.windows.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let placements = multiWindowEngine.arrange(
+            windows: managed,
+            mode: mode,
+            display: context.display,
+            config: config.layoutConfiguration
+        )
+
+        let byID = Dictionary(uniqueKeysWithValues: context.windows.map { ($0.id, $0) })
+        return placements.enumerated().map { index, placement in
+            let appName = byID[placement.windowID]?.appName ?? "Window \(index + 1)"
+            let isMain = (index == 0)
+            let label: String
+            if mode == .mainAndStack {
+                label = isMain ? "Main • \(appName)" : "\(index + 1) • \(appName)"
+            } else {
+                label = "\(index + 1) • \(appName)"
+            }
+            return PreviewSlot(frame: placement.frame, label: label, isPrimary: isMain)
+        }
+    }
+
+    public func previewSlots(for savedLayout: SavedLayout) -> [PreviewSlot] {
+        let displays = currentDisplays()
+        guard !displays.isEmpty else { return [] }
+        let targetDisplay = activeDisplayAndWindows()?.display ?? displays[0]
+        let usable = targetDisplay.usableFrame
+        guard !usable.isEmpty else { return [] }
+
+        return savedLayout.entries.enumerated().map { index, entry in
+            let rect = Rect(
+                x: (usable.minX + usable.width * entry.xFraction).rounded(),
+                y: (usable.minY + usable.height * entry.yFraction).rounded(),
+                width: (usable.width * entry.widthFraction).rounded(),
+                height: (usable.height * entry.heightFraction).rounded()
+            ).clampedOrigin(within: usable)
+            return PreviewSlot(
+                frame: rect,
+                label: "\(index + 1) • \(entry.appName)",
+                isPrimary: index == 0
+            )
+        }
+    }
+
     public func countWindowsOnActiveDisplay() -> Int {
         guard permissionManager.isTrusted else { return 0 }
         return activeDisplayAndWindows()?.windows.count ?? 0
