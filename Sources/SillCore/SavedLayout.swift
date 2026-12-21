@@ -5,6 +5,7 @@ public struct LiveWindowDescriptor: Equatable, Hashable, Sendable {
     public let bundleIdentifier: String
     public let appName: String
     public let windowTitle: String?
+    public let isMinimized: Bool
     public let snapshot: WindowSnapshot
 
     public init(
@@ -12,12 +13,14 @@ public struct LiveWindowDescriptor: Equatable, Hashable, Sendable {
         bundleIdentifier: String,
         appName: String,
         windowTitle: String? = nil,
+        isMinimized: Bool = false,
         snapshot: WindowSnapshot
     ) {
         self.id = id
         self.bundleIdentifier = bundleIdentifier
         self.appName = appName
         self.windowTitle = windowTitle
+        self.isMinimized = isMinimized
         self.snapshot = snapshot
     }
 }
@@ -152,7 +155,7 @@ public enum SavedLayoutEngine {
         for entry in layout.entries {
             let candidates = liveWindows.filter {
                 $0.bundleIdentifier == entry.bundleIdentifier
-                    && $0.snapshot.isMovable
+                    && ($0.snapshot.isMovable || $0.isMinimized)
                     && !usedWindowIDs.contains($0.id)
             }
 

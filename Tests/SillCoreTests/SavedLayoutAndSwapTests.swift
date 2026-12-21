@@ -140,6 +140,47 @@ struct SavedLayoutTests {
         ])
         #expect(plan.missingBundleIdentifiers == ["com.microsoft.VSCode"])
     }
+
+    @Test("Matches minimized windows even when macOS reports isMovable as false while minimized")
+    func matchesMinimizedNonMovableWindows() {
+        let layout = SavedLayout(
+            id: "l3",
+            name: "With Minimized",
+            entries: [
+                SavedWindowEntry(
+                    bundleIdentifier: "com.apple.Terminal",
+                    appName: "Terminal",
+                    windowTitle: "Build",
+                    windowIndexInApp: 0,
+                    xFraction: 0.0,
+                    yFraction: 0.0,
+                    widthFraction: 0.5,
+                    heightFraction: 1.0
+                )
+            ]
+        )
+
+        let live = [
+            LiveWindowDescriptor(
+                id: "min-term",
+                bundleIdentifier: "com.apple.Terminal",
+                appName: "Terminal",
+                windowTitle: "Build",
+                isMinimized: true,
+                snapshot: WindowSnapshot(
+                    frame: Rect(x: 0, y: 0, width: 0, height: 0),
+                    isMovable: false,
+                    isResizable: false
+                )
+            )
+        ]
+
+        let plan = SavedLayoutEngine.restorePlan(for: layout, liveWindows: live, display: display)
+        #expect(plan.placements == [
+            WindowPlacement(windowID: "min-term", frame: Rect(x: 0, y: 25, width: 720, height: 825))
+        ])
+        #expect(plan.missingBundleIdentifiers.isEmpty)
+    }
 }
 
 @Suite("WindowSwapEngine Grid Swapping & Rotation")
