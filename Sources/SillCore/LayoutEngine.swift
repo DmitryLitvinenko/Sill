@@ -99,6 +99,37 @@ public struct LayoutEngine: Sendable {
         }
     }
 
+    public func targetFrame(
+        for window: WindowSnapshot,
+        customPreset: CustomPreset,
+        displays: [Display],
+        config: LayoutConfiguration = .default
+    ) -> LayoutResult {
+        guard !displays.isEmpty else {
+            return .unchanged(.noDisplaysAvailable)
+        }
+        guard window.isMovable else {
+            return .unchanged(.windowNotMovable)
+        }
+
+        let orderedDisplays = Self.ordered(displays)
+        let currentIndex = Self.displayIndex(for: window.frame, in: orderedDisplays)
+        let usable = orderedDisplays[currentIndex].usableFrame
+        guard !usable.isEmpty else {
+            return .unchanged(.invalidUsableBounds)
+        }
+
+        let outer = Self.insetBounds(usable, gap: config.windowGap)
+        let slot = Rect(
+            x: (outer.minX + outer.width * customPreset.xFraction).rounded(),
+            y: (outer.minY + outer.height * customPreset.yFraction).rounded(),
+            width: (outer.width * customPreset.widthFraction).rounded(),
+            height: (outer.height * customPreset.heightFraction).rounded()
+        )
+        let resolved = Self.resolve(window: window, into: slot, bounds: usable)
+        return .applied(resolved)
+    }
+
     // MARK: - Helpers
 
     private static func ordered(_ displays: [Display]) -> [Display] {

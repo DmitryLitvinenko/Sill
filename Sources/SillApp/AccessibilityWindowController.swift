@@ -4,6 +4,7 @@ import SillCore
 
 public enum WindowActionOutcome: Equatable, Sendable {
     case applied(LayoutPreset)
+    case appliedCustom(String)
     case skipped(SkipReason)
     case accessibilityPermissionRequired
     case noFocusedWindow
@@ -16,19 +17,31 @@ public enum MultiWindowActionOutcome: Equatable, Sendable {
     case noWindowsOnScreen
 }
 
+public enum SavedLayoutRestoreOutcome: Equatable, Sendable {
+    case restored(placedCount: Int, launchingCount: Int)
+    case accessibilityPermissionRequired
+    case noMatchingWindows
+}
+
 @MainActor
 public final class AccessibilityWindowController {
     private let layoutEngine: LayoutEngine
     private let multiWindowEngine: MultiWindowLayoutEngine
+    private let coupledResizeEngine: CoupledResizeEngine
+    private let swapEngine: WindowSwapEngine
     private let permissionManager: AccessibilityPermissionManager
 
     public init(
         layoutEngine: LayoutEngine = LayoutEngine(),
         multiWindowEngine: MultiWindowLayoutEngine = MultiWindowLayoutEngine(),
+        coupledResizeEngine: CoupledResizeEngine = CoupledResizeEngine(),
+        swapEngine: WindowSwapEngine = WindowSwapEngine(),
         permissionManager: AccessibilityPermissionManager
     ) {
         self.layoutEngine = layoutEngine
         self.multiWindowEngine = multiWindowEngine
+        self.coupledResizeEngine = coupledResizeEngine
+        self.swapEngine = swapEngine
         self.permissionManager = permissionManager
     }
 
@@ -56,6 +69,279 @@ public final class AccessibilityWindowController {
             let ok = setFrame(targetRect, on: windowElement, resizable: snapshot.isResizable)
             return ok ? .applied(preset) : .applyFailed
         }
+    }
+
+    public func apply(customPreset: CustomPreset, config: SillConfig) -> WindowActionOutcome {
+        guard permissionManager.isTrusted else {
+            return .accessibilityPermissionRequired
+        }
+
+        let displays = currentDisplays()
+        guard let (windowElement, snapshot) = focusedWindowSnapshot() else {
+            return .noFocusedWindow
+        }
+
+        let result = layoutEngine.targetFrame(
+            for: snapshot,
+            customPreset: customPreset,
+            displays: displays,
+            config: config.layoutConfiguration
+        )
+
+        switch result {
+        case .unchanged(let reason):
+            return .skipped(reason)
+        case .applied(let targetRect):
+            let ok = setFrame(targetRect, on: windowElement, resizable: snapshot.isResizable)
+            return ok ? .appliedCustom(customPreset.name) : .applyFailed
+        }
+    }
+
+    public func captureCurrentWindowAsPreset(name: String) -> CustomPreset? {
+        guard permissionManager.isTrusted else { return nil }
+        let displays = currentDisplays()
+        guard !displays.isEmpty, let (_, snapshot) = focusedWindowSnapshot() else {
+            return nil
+        }
+        let ownerDisplay = displayContaining(frame: snapshot.frame, in: displays)
+        return CustomPreset.capture(
+            name: name,
+            windowFrame: snapshot.frame,
+            display: ownerDisplay
+        )
+    }
+
+    public func focusedWindowElementAndFrame() -> (AXUIElement, Rect)? {
+        guard permissionManager.isTrusted,
+              let (element, snapshot) = focusedWindowSnapshot()
+        else {
+            return nil
+        }
+        return (element, snapshot.frame)
+    }
+
+    public func applyCoupledResize(
+        activeElement: AXUIElement,
+        previousFrame: Rect,
+        newFrame: Rect,
+        windowGap: Double
+    ) {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows()
+        else {
+            return
+        }
+
+        let neighbors = context.windows.filter { !CFEqual($0.element, activeElement) }
+        guard !neighbors.isEmpty else { return }
+
+        let managedNeighbors = neighbors.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let config = CoupledResizeConfig(windowGap: windowGap)
+        let placements = coupledResizeEngine.adjustNeighbors(
+            previousFrame: previousFrame,
+            newFrame: newFrame,
+            otherWindows: managedNeighbors,
+            display: context.display,
+            config: config
+        )
+
+        guard !placements.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: neighbors.map { ($0.id, $0) })
+        for placement in placements {
+            guard let item = byID[placement.windowID] else { continue }
+            _ = setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable)
+        }
+    }
+
+    public func applySwapOnDrop(
+        activeElement: AXUIElement,
+        originalFrame: Rect,
+        droppedFrame: Rect
+    ) -> Bool {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows()
+        else {
+            return false
+        }
+
+        let activeID = "active-dragged"
+        let others = context.windows.filter { !CFEqual($0.element, activeElement) }
+        guard !others.isEmpty else { return false }
+
+        let managedOthers = others.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let placements = swapEngine.swapOnDrop(
+            draggedID: activeID,
+            originalFrame: originalFrame,
+            droppedFrame: droppedFrame,
+            otherWindows: managedOthers
+        )
+        guard !placements.isEmpty else { return false }
+
+        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
+        for placement in placements {
+            if placement.windowID == activeID {
+                _ = setFrame(placement.frame, on: activeElement, resizable: true)
+            } else if let target = byID[placement.windowID] {
+                _ = setFrame(placement.frame, on: target.element, resizable: target.snapshot.isResizable)
+            }
+        }
+        return true
+    }
+
+    public func rotateWindowsOnActiveDisplay() -> Int {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows(),
+              context.windows.count >= 2
+        else {
+            return 0
+        }
+
+        let managed = context.windows.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let placements = swapEngine.rotateFrames(windows: managed)
+        guard !placements.isEmpty else { return 0 }
+
+        let byID = Dictionary(uniqueKeysWithValues: context.windows.map { ($0.id, $0) })
+        var applied = 0
+        for placement in placements {
+            guard let item = byID[placement.windowID] else { continue }
+            if setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable) {
+                applied += 1
+            }
+        }
+        return applied
+    }
+
+    public func captureSavedLayout(name: String) -> SavedLayout? {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows(),
+              !context.windows.isEmpty
+        else {
+            return nil
+        }
+
+        let descriptors = context.windows.map {
+            LiveWindowDescriptor(
+                id: $0.id,
+                bundleIdentifier: $0.bundleIdentifier,
+                appName: $0.appName,
+                windowTitle: $0.windowTitle,
+                snapshot: $0.snapshot
+            )
+        }
+        let layout = SavedLayoutEngine.capture(
+            name: name,
+            windows: descriptors,
+            display: context.display
+        )
+        return layout.entries.isEmpty ? nil : layout
+    }
+
+    public func restoreSavedLayout(
+        _ layout: SavedLayout,
+        launchMissingApps: Bool = true
+    ) -> SavedLayoutRestoreOutcome {
+        guard permissionManager.isTrusted else {
+            return .accessibilityPermissionRequired
+        }
+
+        let displays = currentDisplays()
+        guard !displays.isEmpty else { return .noMatchingWindows }
+
+        let targetDisplay = activeDisplayAndWindows()?.display ?? displays[0]
+        let live = allRestorableWindows()
+        let descriptors = live.map {
+            LiveWindowDescriptor(
+                id: $0.id,
+                bundleIdentifier: $0.bundleIdentifier,
+                appName: $0.appName,
+                windowTitle: $0.windowTitle,
+                isMinimized: $0.isMinimized,
+                snapshot: $0.snapshot
+            )
+        }
+
+        let plan = SavedLayoutEngine.restorePlan(
+            for: layout,
+            liveWindows: descriptors,
+            display: targetDisplay
+        )
+
+        let byID = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0) })
+        var placedCount = 0
+        var unminimizedItems: [(DiscoveredWindow, Rect)] = []
+
+        for placement in plan.placements {
+            guard let item = byID[placement.windowID] else { continue }
+
+            let runningApp = NSRunningApplication(processIdentifier: item.pid)
+            if let runningApp, runningApp.isHidden {
+                runningApp.unhide()
+            }
+
+            let wasMinimized = item.isMinimized
+                || (readBoolAttribute(kAXMinimizedAttribute as CFString, from: item.element) == true)
+            if wasMinimized {
+                runningApp?.activate()
+                let status = AXUIElementSetAttributeValue(
+                    item.element,
+                    kAXMinimizedAttribute as CFString,
+                    kCFBooleanFalse
+                )
+                if status != .success,
+                   let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleIdentifier) {
+                    let openConfig = NSWorkspace.OpenConfiguration()
+                    openConfig.activates = true
+                    NSWorkspace.shared.openApplication(at: appURL, configuration: openConfig, completionHandler: nil)
+                }
+                unminimizedItems.append((item, placement.frame))
+            }
+
+            if setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable) || wasMinimized {
+                AXUIElementPerformAction(item.element, kAXRaiseAction as CFString)
+                placedCount += 1
+            }
+        }
+
+        // Re-apply frame after Dock unminimize animation completes so coordinates & size stick cleanly.
+        if !unminimizedItems.isEmpty {
+            let pending = unminimizedItems
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard let self else { return }
+                for (item, frame) in pending {
+                    let resizableNow = self.isAttributeSettable(kAXSizeAttribute as CFString, on: item.element)
+                    _ = self.setFrame(frame, on: item.element, resizable: resizableNow)
+                    AXUIElementPerformAction(item.element, kAXRaiseAction as CFString)
+                }
+            }
+        }
+
+        var launchingCount = 0
+        if launchMissingApps && !plan.missingBundleIdentifiers.isEmpty {
+            let workspace = NSWorkspace.shared
+            for bundleID in plan.missingBundleIdentifiers {
+                guard let appURL = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
+                    continue
+                }
+                let openConfig = NSWorkspace.OpenConfiguration()
+                openConfig.activates = true
+                workspace.openApplication(at: appURL, configuration: openConfig, completionHandler: nil)
+                launchingCount += 1
+            }
+
+            if launchingCount > 0 {
+                // Re-apply once newly launched apps have created their windows
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                    _ = self?.restoreSavedLayout(layout, launchMissingApps: false)
+                }
+            }
+        }
+
+        if placedCount == 0 && launchingCount == 0 {
+            return .noMatchingWindows
+        }
+        return .restored(placedCount: placedCount, launchingCount: launchingCount)
     }
 
     public func countWindowsOnActiveDisplay() -> Int {
@@ -105,8 +391,124 @@ public final class AccessibilityWindowController {
 
     private struct DiscoveredWindow {
         let id: String
+        let pid: pid_t
+        let bundleIdentifier: String
+        let appName: String
+        let windowTitle: String?
+        let isMinimized: Bool
         let element: AXUIElement
         let snapshot: WindowSnapshot
+    }
+
+    /// Collects all standard windows across regular running apps, INCLUDING minimized and hidden windows,
+    /// so Saved Layouts can unminimize and restore every saved window reliably.
+    private func allRestorableWindows() -> [DiscoveredWindow] {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let zOrderedPIDs = visibleApplicationPIDsInZOrder()
+        var orderedPIDs: [pid_t] = zOrderedPIDs
+        var seen = Set(zOrderedPIDs)
+
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            let pid = app.processIdentifier
+            if pid != selfPID && seen.insert(pid).inserted {
+                orderedPIDs.append(pid)
+            }
+        }
+
+        var discovered: [DiscoveredWindow] = []
+        var counter = 0
+
+        for pid in orderedPIDs where pid != selfPID {
+            let runningApp = NSRunningApplication(processIdentifier: pid)
+            let bundleID = runningApp?.bundleIdentifier ?? "pid.\(pid)"
+            let appName = runningApp?.localizedName ?? "App"
+
+            let appElement = AXUIElementCreateApplication(pid)
+            var windowsValue: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
+            guard status == .success, let windowArray = windowsValue as? [AXUIElement] else {
+                continue
+            }
+
+            for windowElement in windowArray {
+                guard isStandardWindow(windowElement, includeMinimized: true) else {
+                    continue
+                }
+
+                let isMinimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: windowElement) == true
+                let snapshot = snapshotForWindow(windowElement)
+                    ?? (isMinimized
+                        ? WindowSnapshot(frame: Rect(x: 0, y: 0, width: 0, height: 0), isMovable: true, isResizable: true)
+                        : nil)
+                guard let snapshot else { continue }
+
+                let title = readStringAttribute(kAXTitleAttribute as CFString, from: windowElement)
+                counter += 1
+                discovered.append(
+                    DiscoveredWindow(
+                        id: "pid-\(pid)-win-\(counter)",
+                        pid: pid,
+                        bundleIdentifier: bundleID,
+                        appName: appName,
+                        windowTitle: title,
+                        isMinimized: isMinimized,
+                        element: windowElement,
+                        snapshot: snapshot
+                    )
+                )
+            }
+        }
+
+        return discovered
+    }
+
+    private func allVisibleWindows(across displays: [Display]) -> [DiscoveredWindow] {
+        let orderedPIDs = visibleApplicationPIDsInZOrder()
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+
+        var discovered: [DiscoveredWindow] = []
+        var counter = 0
+
+        for pid in orderedPIDs where pid != selfPID {
+            let runningApp = NSRunningApplication(processIdentifier: pid)
+            let bundleID = runningApp?.bundleIdentifier ?? "pid.\(pid)"
+            let appName = runningApp?.localizedName ?? "App"
+
+            let appElement = AXUIElementCreateApplication(pid)
+            var windowsValue: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
+            guard status == .success, let windowArray = windowsValue as? [AXUIElement] else {
+                continue
+            }
+
+            for windowElement in windowArray {
+                guard isStandardWindow(windowElement, includeMinimized: false),
+                      let snapshot = snapshotForWindow(windowElement),
+                      snapshot.isMovable,
+                      snapshot.frame.width >= 100,
+                      snapshot.frame.height >= 80
+                else {
+                    continue
+                }
+
+                let title = readStringAttribute(kAXTitleAttribute as CFString, from: windowElement)
+                counter += 1
+                discovered.append(
+                    DiscoveredWindow(
+                        id: "pid-\(pid)-win-\(counter)",
+                        pid: pid,
+                        bundleIdentifier: bundleID,
+                        appName: appName,
+                        windowTitle: title,
+                        isMinimized: false,
+                        element: windowElement,
+                        snapshot: snapshot
+                    )
+                )
+            }
+        }
+
+        return discovered
     }
 
     private func activeDisplayAndWindows() -> (display: Display, windows: [DiscoveredWindow])? {
@@ -126,42 +528,8 @@ public final class AccessibilityWindowController {
             activeDisplay = displays[0]
         }
 
-        let orderedPIDs = visibleApplicationPIDsInZOrder()
-        let selfPID = ProcessInfo.processInfo.processIdentifier
-
-        var discovered: [DiscoveredWindow] = []
-        var counter = 0
-
-        for pid in orderedPIDs where pid != selfPID {
-            let appElement = AXUIElementCreateApplication(pid)
-            var windowsValue: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
-            guard status == .success, let windowArray = windowsValue as? [AXUIElement] else {
-                continue
-            }
-
-            for windowElement in windowArray {
-                guard isStandardVisibleWindow(windowElement),
-                      let snapshot = snapshotForWindow(windowElement),
-                      snapshot.isMovable,
-                      snapshot.frame.width >= 100,
-                      snapshot.frame.height >= 80
-                else {
-                    continue
-                }
-
-                let ownerDisplay = displayContaining(frame: snapshot.frame, in: displays)
-                guard ownerDisplay.id == activeDisplay.id else { continue }
-
-                counter += 1
-                discovered.append(
-                    DiscoveredWindow(
-                        id: "pid-\(pid)-win-\(counter)",
-                        element: windowElement,
-                        snapshot: snapshot
-                    )
-                )
-            }
+        var discovered = allVisibleWindows(across: displays).filter {
+            displayContaining(frame: $0.snapshot.frame, in: displays).id == activeDisplay.id
         }
 
         // Ensure the currently focused window is first so it takes the primary/left slot.
@@ -198,8 +566,9 @@ public final class AccessibilityWindowController {
         return ordered
     }
 
-    private func isStandardVisibleWindow(_ element: AXUIElement) -> Bool {
-        if let minimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: element), minimized {
+    private func isStandardWindow(_ element: AXUIElement, includeMinimized: Bool) -> Bool {
+        let minimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: element) == true
+        if !includeMinimized && minimized {
             return false
         }
         guard let role = readStringAttribute(kAXRoleAttribute as CFString, from: element),
@@ -207,7 +576,8 @@ public final class AccessibilityWindowController {
         else {
             return false
         }
-        if let subrole = readStringAttribute(kAXSubroleAttribute as CFString, from: element),
+        if !minimized,
+           let subrole = readStringAttribute(kAXSubroleAttribute as CFString, from: element),
            subrole != (kAXStandardWindowSubrole as String) {
             return false
         }

@@ -1,8 +1,18 @@
 import SillCore
 import SwiftUI
 
+private enum PopoverTab: String, CaseIterable {
+    case main = "Main"
+    case more = "Thirds & Quarters"
+}
+
 public struct MenuBarPopoverView: View {
     @ObservedObject var state: SillAppState
+
+    @State private var selectedTab: PopoverTab = .main
+    @State private var newLayoutName = ""
+    @State private var renamingLayoutID: String?
+    @State private var renameDraft = ""
 
     public init(state: SillAppState) {
         self.state = state
@@ -16,33 +26,44 @@ public struct MenuBarPopoverView: View {
                 accessibilityBanner
             }
 
-            Divider()
+            Picker("", selection: $selectedTab) {
+                ForEach(PopoverTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    allWindowsSection
-
-                    Divider()
-
-                    presetGroup(
-                        title: "Halves",
-                        presets: [.leftHalf, .rightHalf, .topHalf, .bottomHalf]
-                    )
-                    presetGroup(
-                        title: "Thirds",
-                        presets: [.firstThird, .centerThird, .lastThird, .firstTwoThirds, .lastTwoThirds]
-                    )
-                    presetGroup(
-                        title: "Quarters",
-                        presets: [.topLeftQuarter, .topRightQuarter, .bottomLeftQuarter, .bottomRightQuarter]
-                    )
-                    presetGroup(
-                        title: "Position & Displays",
-                        presets: [.center, .maximize, .previousDisplay, .nextDisplay]
-                    )
+                    switch selectedTab {
+                    case .main:
+                        allWindowsSection
+                        Divider()
+                        savedLayoutsSection
+                        Divider()
+                        presetGroup(
+                            title: "Halves",
+                            presets: [.leftHalf, .rightHalf, .topHalf, .bottomHalf]
+                        )
+                        presetGroup(
+                            title: "Position & Displays",
+                            presets: [.center, .maximize, .previousDisplay, .nextDisplay]
+                        )
+                    case .more:
+                        presetGroup(
+                            title: "Thirds",
+                            presets: [.firstThird, .centerThird, .lastThird, .firstTwoThirds, .lastTwoThirds]
+                        )
+                        Divider()
+                        presetGroup(
+                            title: "Quarters",
+                            presets: [.topLeftQuarter, .topRightQuarter, .bottomLeftQuarter, .bottomRightQuarter]
+                        )
+                    }
                 }
             }
-            .frame(maxHeight: 300)
+            .frame(maxHeight: 330)
 
             Divider()
 
@@ -56,11 +77,13 @@ public struct MenuBarPopoverView: View {
             }
         }
         .padding(12)
-        .frame(width: 280)
+        .frame(width: 296)
         .onAppear {
             state.refreshAccessibilityStatus()
         }
     }
+
+    // MARK: - Header & Accessibility
 
     private var headerSection: some View {
         HStack {
@@ -107,6 +130,8 @@ public struct MenuBarPopoverView: View {
         )
     }
 
+    // MARK: - All Windows & Grid Swap
+
     private var allWindowsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -124,27 +149,30 @@ public struct MenuBarPopoverView: View {
             .padding(.horizontal, 4)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                arrangeButton(
-                    title: "Tile All",
-                    symbol: "square.grid.2x2",
-                    mode: .tileAllAuto
-                )
-                arrangeButton(
-                    title: "Split by 2",
-                    symbol: "rectangle.split.2x1",
-                    mode: .columns(2)
-                )
-                arrangeButton(
-                    title: "Split by 3",
-                    symbol: "rectangle.split.3x1",
-                    mode: .columns(3)
-                )
-                arrangeButton(
-                    title: "Main + Stack",
-                    symbol: "sidebar.left",
-                    mode: .mainAndStack
+                arrangeButton(title: "Tile All", symbol: "square.grid.2x2", mode: .tileAllAuto)
+                arrangeButton(title: "Split by 2", symbol: "rectangle.split.2x1", mode: .columns(2))
+                arrangeButton(title: "Split by 3", symbol: "rectangle.split.3x1", mode: .columns(3))
+                arrangeButton(title: "Main + Stack", symbol: "sidebar.left", mode: .mainAndStack)
+            }
+
+            Button {
+                state.rotateWindows()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption)
+                    Text("Swap / Rotate Windows in Grid")
+                        .font(.caption.weight(.medium))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.primary.opacity(0.06))
                 )
             }
+            .buttonStyle(.plain)
+            .disabled(!state.config.isEnabled)
         }
     }
 
@@ -174,6 +202,146 @@ public struct MenuBarPopoverView: View {
         .buttonStyle(.plain)
         .disabled(!state.config.isEnabled)
     }
+
+    // MARK: - Saved Layouts (Capture & Restore All Windows)
+
+    private var savedLayoutsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Saved Window Layouts")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            HStack(spacing: 6) {
+                TextField("Name (e.g. Coding)", text: $newLayoutName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+                    .onSubmit {
+                        saveLayout()
+                    }
+
+                Button("Save") {
+                    saveLayout()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!state.config.isEnabled)
+            }
+
+            if state.config.savedLayouts.isEmpty {
+                Text("Arrange windows as you like and click Save to restore them anytime.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            } else {
+                ForEach(state.config.savedLayouts) { layout in
+                    savedLayoutRow(layout)
+                }
+            }
+        }
+    }
+
+    private func saveLayout() {
+        if state.saveCurrentLayout(name: newLayoutName) {
+            newLayoutName = ""
+        }
+    }
+
+    @ViewBuilder
+    private func savedLayoutRow(_ layout: SavedLayout) -> some View {
+        if renamingLayoutID == layout.id {
+            HStack(spacing: 4) {
+                TextField("Layout name", text: $renameDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+                    .onSubmit {
+                        commitRename(id: layout.id)
+                    }
+                Button {
+                    commitRename(id: layout.id)
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+
+                Button {
+                    renamingLayoutID = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        } else {
+            HStack(spacing: 6) {
+                Button {
+                    state.restoreSavedLayout(layout)
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "macwindow.on.rectangle")
+                                .font(.caption)
+                            Text(layout.name)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(layout.entries.count)")
+                                .font(.caption2.monospacedDigit())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        }
+                        if !layout.appSummary.isEmpty {
+                            Text(layout.appSummary)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!state.config.isEnabled)
+
+                Button {
+                    renameDraft = layout.name
+                    renamingLayoutID = layout.id
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Rename layout")
+
+                Button {
+                    state.deleteSavedLayout(id: layout.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Delete layout")
+            }
+        }
+    }
+
+    private func commitRename(id: String) {
+        state.renameSavedLayout(id: id, newName: renameDraft)
+        renamingLayoutID = nil
+    }
+
+    // MARK: - Presets
 
     private func presetGroup(title: String, presets: [LayoutPreset]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -207,6 +375,8 @@ public struct MenuBarPopoverView: View {
         }
     }
 
+    // MARK: - Footer Controls
+
     private var controlsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle(
@@ -218,6 +388,28 @@ public struct MenuBarPopoverView: View {
             )
             .toggleStyle(.switch)
             .controlSize(.small)
+
+            Toggle(
+                "Elastic Resize (Linked Edges)",
+                isOn: Binding(
+                    get: { state.config.elasticResizeEnabled },
+                    set: { state.setElasticResizeEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(!state.config.isEnabled)
+
+            Toggle(
+                "Swap Mode (Drag to Swap)",
+                isOn: Binding(
+                    get: { state.config.swapModeEnabled },
+                    set: { state.setSwapModeEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(!state.config.isEnabled)
 
             Toggle(
                 "Global Hotkeys",
