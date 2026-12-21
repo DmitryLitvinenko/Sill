@@ -15,6 +15,7 @@ public final class SillAppState: ObservableObject {
     private let windowController: AccessibilityWindowController
     private let hotkeyManager: GlobalHotkeyManager
     private let elasticResizeMonitor: ElasticResizeMonitor
+    private let previewOverlay: LayoutPreviewOverlayController
     private let configURL: URL?
 
     public init(
@@ -26,6 +27,7 @@ public final class SillAppState: ObservableObject {
         self.windowController = controller
         self.hotkeyManager = hotkeyManager
         self.elasticResizeMonitor = ElasticResizeMonitor(windowController: controller)
+        self.previewOverlay = LayoutPreviewOverlayController()
         self.configURL = Self.defaultConfigURL()
         self.config = Self.loadConfig(from: self.configURL) ?? .default
         self.isAccessibilityTrusted = permissionManager.isTrusted
@@ -135,6 +137,7 @@ public final class SillAppState: ObservableObject {
     }
 
     public func restoreSavedLayout(_ layout: SavedLayout) {
+        hidePreview()
         refreshAccessibilityStatus()
         guard config.isEnabled else {
             lastStatusMessage = "Sill is paused"
@@ -155,7 +158,30 @@ public final class SillAppState: ObservableObject {
         }
     }
 
+    public func showPreview(for preset: LayoutPreset) {
+        guard config.isEnabled, isAccessibilityTrusted else { return }
+        let slots = windowController.previewSlots(for: preset, config: config)
+        previewOverlay.show(slots: slots)
+    }
+
+    public func showPreview(for mode: MultiWindowArrangement) {
+        guard config.isEnabled, isAccessibilityTrusted else { return }
+        let slots = windowController.previewSlots(for: mode, config: config)
+        previewOverlay.show(slots: slots)
+    }
+
+    public func showPreview(for savedLayout: SavedLayout) {
+        guard config.isEnabled, isAccessibilityTrusted else { return }
+        let slots = windowController.previewSlots(for: savedLayout)
+        previewOverlay.show(slots: slots)
+    }
+
+    public func hidePreview() {
+        previewOverlay.hide()
+    }
+
     public func apply(preset: LayoutPreset) {
+        hidePreview()
         refreshAccessibilityStatus()
         guard config.isEnabled else {
             lastStatusMessage = "Sill is paused"
@@ -233,6 +259,7 @@ public final class SillAppState: ObservableObject {
     }
 
     public func arrangeAll(mode: MultiWindowArrangement) {
+        hidePreview()
         refreshAccessibilityStatus()
         guard config.isEnabled else {
             lastStatusMessage = "Sill is paused"
@@ -254,6 +281,7 @@ public final class SillAppState: ObservableObject {
     }
 
     public func quit() {
+        hidePreview()
         elasticResizeMonitor.stop()
         hotkeyManager.shutdown()
         NSApplication.shared.terminate(nil)

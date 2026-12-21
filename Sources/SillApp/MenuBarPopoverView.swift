@@ -81,6 +81,9 @@ public struct MenuBarPopoverView: View {
         .onAppear {
             state.refreshAccessibilityStatus()
         }
+        .onDisappear {
+            state.hidePreview()
+        }
     }
 
     // MARK: - Header & Accessibility
@@ -201,6 +204,13 @@ public struct MenuBarPopoverView: View {
         }
         .buttonStyle(.plain)
         .disabled(!state.config.isEnabled)
+        .onHover { hovering in
+            if hovering {
+                state.showPreview(for: mode)
+            } else {
+                state.hidePreview()
+            }
+        }
     }
 
     // MARK: - Saved Layouts (Capture & Restore All Windows)
@@ -311,6 +321,13 @@ public struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!state.config.isEnabled)
+                .onHover { hovering in
+                    if hovering {
+                        state.showPreview(for: layout)
+                    } else {
+                        state.hidePreview()
+                    }
+                }
 
                 Button {
                     renameDraft = layout.name
@@ -371,6 +388,13 @@ public struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!state.config.isEnabled)
+                .onHover { hovering in
+                    if hovering {
+                        state.showPreview(for: preset)
+                    } else {
+                        state.hidePreview()
+                    }
+                }
             }
         }
     }
