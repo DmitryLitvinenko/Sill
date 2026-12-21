@@ -255,6 +255,7 @@ public final class AccessibilityWindowController {
                 bundleIdentifier: $0.bundleIdentifier,
                 appName: $0.appName,
                 windowTitle: $0.windowTitle,
+                isMinimized: $0.isMinimized,
                 snapshot: $0.snapshot
             )
         }
@@ -276,7 +277,8 @@ public final class AccessibilityWindowController {
                 app.unhide()
             }
 
-            let wasMinimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: item.element) == true
+            let wasMinimized = item.isMinimized
+                || (readBoolAttribute(kAXMinimizedAttribute as CFString, from: item.element) == true)
             if wasMinimized {
                 _ = AXUIElementSetAttributeValue(
                     item.element,
@@ -292,14 +294,15 @@ public final class AccessibilityWindowController {
             }
         }
 
-        // Re-apply frame after Dock unminimize animation completes so coordinates stick cleanly.
+        // Re-apply frame after Dock unminimize animation completes so coordinates & size stick cleanly.
         if !unminimizedItems.isEmpty {
             let pending = unminimizedItems
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(nanoseconds: 450_000_000)
                 guard let self else { return }
                 for (item, frame) in pending {
-                    _ = self.setFrame(frame, on: item.element, resizable: item.snapshot.isResizable)
+                    let resizableNow = self.isAttributeSettable(kAXSizeAttribute as CFString, on: item.element)
+                    _ = self.setFrame(frame, on: item.element, resizable: resizableNow)
                     AXUIElementPerformAction(item.element, kAXRaiseAction as CFString)
                 }
             }
@@ -384,6 +387,7 @@ public final class AccessibilityWindowController {
         let bundleIdentifier: String
         let appName: String
         let windowTitle: String?
+        let isMinimized: Bool
         let element: AXUIElement
         let snapshot: WindowSnapshot
     }
@@ -419,11 +423,16 @@ public final class AccessibilityWindowController {
             }
 
             for windowElement in windowArray {
-                guard isStandardWindow(windowElement, includeMinimized: true),
-                      let snapshot = snapshotForWindow(windowElement)
-                else {
+                guard isStandardWindow(windowElement, includeMinimized: true) else {
                     continue
                 }
+
+                let isMinimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: windowElement) == true
+                let snapshot = snapshotForWindow(windowElement)
+                    ?? (isMinimized
+                        ? WindowSnapshot(frame: Rect(x: 0, y: 0, width: 0, height: 0), isMovable: true, isResizable: true)
+                        : nil)
+                guard let snapshot else { continue }
 
                 let title = readStringAttribute(kAXTitleAttribute as CFString, from: windowElement)
                 counter += 1
@@ -434,6 +443,7 @@ public final class AccessibilityWindowController {
                         bundleIdentifier: bundleID,
                         appName: appName,
                         windowTitle: title,
+                        isMinimized: isMinimized,
                         element: windowElement,
                         snapshot: snapshot
                     )
@@ -482,6 +492,7 @@ public final class AccessibilityWindowController {
                         bundleIdentifier: bundleID,
                         appName: appName,
                         windowTitle: title,
+                        isMinimized: false,
                         element: windowElement,
                         snapshot: snapshot
                     )
