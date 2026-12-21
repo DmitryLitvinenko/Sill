@@ -273,18 +273,26 @@ public final class AccessibilityWindowController {
         for placement in plan.placements {
             guard let item = byID[placement.windowID] else { continue }
 
-            if let app = NSRunningApplication(processIdentifier: item.pid), app.isHidden {
-                app.unhide()
+            let runningApp = NSRunningApplication(processIdentifier: item.pid)
+            if let runningApp, runningApp.isHidden {
+                runningApp.unhide()
             }
 
             let wasMinimized = item.isMinimized
                 || (readBoolAttribute(kAXMinimizedAttribute as CFString, from: item.element) == true)
             if wasMinimized {
-                _ = AXUIElementSetAttributeValue(
+                runningApp?.activate()
+                let status = AXUIElementSetAttributeValue(
                     item.element,
                     kAXMinimizedAttribute as CFString,
                     kCFBooleanFalse
                 )
+                if status != .success,
+                   let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleIdentifier) {
+                    let openConfig = NSWorkspace.OpenConfiguration()
+                    openConfig.activates = true
+                    NSWorkspace.shared.openApplication(at: appURL, configuration: openConfig, completionHandler: nil)
+                }
                 unminimizedItems.append((item, placement.frame))
             }
 
@@ -316,7 +324,7 @@ public final class AccessibilityWindowController {
                     continue
                 }
                 let openConfig = NSWorkspace.OpenConfiguration()
-                openConfig.activates = false
+                openConfig.activates = true
                 workspace.openApplication(at: appURL, configuration: openConfig, completionHandler: nil)
                 launchingCount += 1
             }
@@ -559,9 +567,8 @@ public final class AccessibilityWindowController {
     }
 
     private func isStandardWindow(_ element: AXUIElement, includeMinimized: Bool) -> Bool {
-        if !includeMinimized,
-           let minimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: element),
-           minimized {
+        let minimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: element) == true
+        if !includeMinimized && minimized {
             return false
         }
         guard let role = readStringAttribute(kAXRoleAttribute as CFString, from: element),
@@ -569,7 +576,8 @@ public final class AccessibilityWindowController {
         else {
             return false
         }
-        if let subrole = readStringAttribute(kAXSubroleAttribute as CFString, from: element),
+        if !minimized,
+           let subrole = readStringAttribute(kAXSubroleAttribute as CFString, from: element),
            subrole != (kAXStandardWindowSubrole as String) {
             return false
         }
