@@ -4,6 +4,13 @@ import SwiftUI
 public struct MenuBarPopoverView: View {
     @ObservedObject var state: SillAppState
 
+    @State private var isCreatingPreset = false
+    @State private var draftName = ""
+    @State private var draftX = 0.0
+    @State private var draftY = 0.0
+    @State private var draftWidth = 0.7
+    @State private var draftHeight = 1.0
+
     public init(state: SillAppState) {
         self.state = state
     }
@@ -21,6 +28,10 @@ public struct MenuBarPopoverView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     allWindowsSection
+
+                    Divider()
+
+                    customPresetsSection
 
                     Divider()
 
@@ -175,6 +186,190 @@ public struct MenuBarPopoverView: View {
         .disabled(!state.config.isEnabled)
     }
 
+    private var customPresetsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Custom Presets")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isCreatingPreset.toggle()
+                    }
+                } label: {
+                    Label(isCreatingPreset ? "Close" : "New", systemImage: isCreatingPreset ? "xmark" : "plus")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 4)
+
+            if isCreatingPreset {
+                customPresetEditor
+            }
+
+            if state.config.customPresets.isEmpty && !isCreatingPreset {
+                Text("Create your own zone or capture an active window.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            } else {
+                ForEach(state.config.customPresets) { preset in
+                    HStack(spacing: 6) {
+                        Button {
+                            state.apply(customPreset: preset)
+                        } label: {
+                            HStack(spacing: 6) {
+                                presetMiniPreview(
+                                    x: preset.xFraction,
+                                    y: preset.yFraction,
+                                    w: preset.widthFraction,
+                                    h: preset.heightFraction,
+                                    width: 22,
+                                    height: 14
+                                )
+                                Text(preset.name)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(preset.summaryLabel)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!state.config.isEnabled)
+
+                        Button {
+                            state.deleteCustomPreset(id: preset.id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Delete preset")
+                    }
+                }
+            }
+        }
+    }
+
+    private var customPresetEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Preset name (e.g. Coding 70%)", text: $draftName)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+
+            HStack(spacing: 8) {
+                presetMiniPreview(
+                    x: draftX,
+                    y: draftY,
+                    w: draftWidth,
+                    h: draftHeight,
+                    width: 64,
+                    height: 40
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        if let captured = state.captureCurrentWindowPreset(name: draftName) {
+                            draftName = captured.name
+                            draftX = captured.xFraction
+                            draftY = captured.yFraction
+                            draftWidth = captured.widthFraction
+                            draftHeight = captured.heightFraction
+                        }
+                    } label: {
+                        Label("Capture Window", systemImage: "viewfinder")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Text("X:\(Int((draftX * 100).rounded()))% Y:\(Int((draftY * 100).rounded()))%  \(Int((draftWidth * 100).rounded()))%×\(Int((draftHeight * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            fractionSlider(label: "X", value: $draftX, range: 0...max(0, 1.0 - draftWidth))
+            fractionSlider(label: "Y", value: $draftY, range: 0...max(0, 1.0 - draftHeight))
+            fractionSlider(label: "W", value: $draftWidth, range: 0.1...max(0.1, 1.0 - draftX))
+            fractionSlider(label: "H", value: $draftHeight, range: 0.1...max(0.1, 1.0 - draftY))
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    isCreatingPreset = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button("Save Preset") {
+                    let finalName = draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "Preset \(state.config.customPresets.count + 1)"
+                        : draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let preset = CustomPreset(
+                        name: finalName,
+                        xFraction: draftX,
+                        yFraction: draftY,
+                        widthFraction: draftWidth,
+                        heightFraction: draftHeight
+                    )
+                    if state.saveCustomPreset(preset) {
+                        draftName = ""
+                        isCreatingPreset = false
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.primary.opacity(0.05))
+        )
+    }
+
+    private func fractionSlider(label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption2.monospaced())
+                .frame(width: 14, alignment: .leading)
+            Slider(value: value, in: range, step: 0.05)
+                .controlSize(.mini)
+            Text("\(Int((value.wrappedValue * 100).rounded()))%")
+                .font(.caption2.monospacedDigit())
+                .frame(width: 30, alignment: .trailing)
+        }
+    }
+
+    private func presetMiniPreview(
+        x: Double,
+        y: Double,
+        w: Double,
+        h: Double,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 3)
+                .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1)
+                .background(RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.08)))
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color.accentColor.opacity(0.75))
+                .frame(width: max(4, width * w), height: max(4, height * h))
+                .offset(x: width * x, y: height * y)
+        }
+        .frame(width: width, height: height)
+    }
+
     private func presetGroup(title: String, presets: [LayoutPreset]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
@@ -218,6 +413,17 @@ public struct MenuBarPopoverView: View {
             )
             .toggleStyle(.switch)
             .controlSize(.small)
+
+            Toggle(
+                "Elastic Resize (Linked Edges)",
+                isOn: Binding(
+                    get: { state.config.elasticResizeEnabled },
+                    set: { state.setElasticResizeEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(!state.config.isEnabled)
 
             Toggle(
                 "Global Hotkeys",

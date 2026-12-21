@@ -4,6 +4,7 @@ import SillCore
 
 public enum WindowActionOutcome: Equatable, Sendable {
     case applied(LayoutPreset)
+    case appliedCustom(String)
     case skipped(SkipReason)
     case accessibilityPermissionRequired
     case noFocusedWindow
@@ -20,15 +21,18 @@ public enum MultiWindowActionOutcome: Equatable, Sendable {
 public final class AccessibilityWindowController {
     private let layoutEngine: LayoutEngine
     private let multiWindowEngine: MultiWindowLayoutEngine
+    private let coupledResizeEngine: CoupledResizeEngine
     private let permissionManager: AccessibilityPermissionManager
 
     public init(
         layoutEngine: LayoutEngine = LayoutEngine(),
         multiWindowEngine: MultiWindowLayoutEngine = MultiWindowLayoutEngine(),
+        coupledResizeEngine: CoupledResizeEngine = CoupledResizeEngine(),
         permissionManager: AccessibilityPermissionManager
     ) {
         self.layoutEngine = layoutEngine
         self.multiWindowEngine = multiWindowEngine
+        self.coupledResizeEngine = coupledResizeEngine
         self.permissionManager = permissionManager
     }
 
@@ -55,6 +59,88 @@ public final class AccessibilityWindowController {
         case .applied(let targetRect):
             let ok = setFrame(targetRect, on: windowElement, resizable: snapshot.isResizable)
             return ok ? .applied(preset) : .applyFailed
+        }
+    }
+
+    public func apply(customPreset: CustomPreset, config: SillConfig) -> WindowActionOutcome {
+        guard permissionManager.isTrusted else {
+            return .accessibilityPermissionRequired
+        }
+
+        let displays = currentDisplays()
+        guard let (windowElement, snapshot) = focusedWindowSnapshot() else {
+            return .noFocusedWindow
+        }
+
+        let result = layoutEngine.targetFrame(
+            for: snapshot,
+            customPreset: customPreset,
+            displays: displays,
+            config: config.layoutConfiguration
+        )
+
+        switch result {
+        case .unchanged(let reason):
+            return .skipped(reason)
+        case .applied(let targetRect):
+            let ok = setFrame(targetRect, on: windowElement, resizable: snapshot.isResizable)
+            return ok ? .appliedCustom(customPreset.name) : .applyFailed
+        }
+    }
+
+    public func captureCurrentWindowAsPreset(name: String) -> CustomPreset? {
+        guard permissionManager.isTrusted else { return nil }
+        let displays = currentDisplays()
+        guard !displays.isEmpty, let (_, snapshot) = focusedWindowSnapshot() else {
+            return nil
+        }
+        let ownerDisplay = displayContaining(frame: snapshot.frame, in: displays)
+        return CustomPreset.capture(
+            name: name,
+            windowFrame: snapshot.frame,
+            display: ownerDisplay
+        )
+    }
+
+    public func focusedWindowElementAndFrame() -> (AXUIElement, Rect)? {
+        guard permissionManager.isTrusted,
+              let (element, snapshot) = focusedWindowSnapshot()
+        else {
+            return nil
+        }
+        return (element, snapshot.frame)
+    }
+
+    public func applyCoupledResize(
+        activeElement: AXUIElement,
+        previousFrame: Rect,
+        newFrame: Rect,
+        windowGap: Double
+    ) {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows()
+        else {
+            return
+        }
+
+        let neighbors = context.windows.filter { !CFEqual($0.element, activeElement) }
+        guard !neighbors.isEmpty else { return }
+
+        let managedNeighbors = neighbors.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let config = CoupledResizeConfig(windowGap: windowGap)
+        let placements = coupledResizeEngine.adjustNeighbors(
+            previousFrame: previousFrame,
+            newFrame: newFrame,
+            otherWindows: managedNeighbors,
+            display: context.display,
+            config: config
+        )
+
+        guard !placements.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: neighbors.map { ($0.id, $0) })
+        for placement in placements {
+            guard let item = byID[placement.windowID] else { continue }
+            _ = setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable)
         }
     }
 

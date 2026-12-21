@@ -14,6 +14,7 @@ public final class SillAppState: ObservableObject {
     private let permissionManager: AccessibilityPermissionManager
     private let windowController: AccessibilityWindowController
     private let hotkeyManager: GlobalHotkeyManager
+    private let elasticResizeMonitor: ElasticResizeMonitor
     private let configURL: URL?
 
     public init(
@@ -21,15 +22,18 @@ public final class SillAppState: ObservableObject {
         hotkeyManager: GlobalHotkeyManager = GlobalHotkeyManager()
     ) {
         self.permissionManager = permissionManager
-        self.windowController = AccessibilityWindowController(permissionManager: permissionManager)
+        let controller = AccessibilityWindowController(permissionManager: permissionManager)
+        self.windowController = controller
         self.hotkeyManager = hotkeyManager
+        self.elasticResizeMonitor = ElasticResizeMonitor(windowController: controller)
         self.configURL = Self.defaultConfigURL()
         self.config = Self.loadConfig(from: self.configURL) ?? .default
         self.isAccessibilityTrusted = permissionManager.isTrusted
-        self.windowsOnActiveDisplay = self.windowController.countWindowsOnActiveDisplay()
+        self.windowsOnActiveDisplay = controller.countWindowsOnActiveDisplay()
         self.hotkeyReport = HotkeyRegistrationReport(registeredCount: 0, skippedPresets: [])
 
         syncHotkeys()
+        syncElasticResize()
     }
 
     public func refreshAccessibilityStatus() {
@@ -55,6 +59,7 @@ public final class SillAppState: ObservableObject {
         config.isEnabled = enabled
         persistConfig()
         syncHotkeys()
+        syncElasticResize()
         lastStatusMessage = enabled ? "Sill resumed" : "Sill paused"
     }
 
@@ -65,6 +70,13 @@ public final class SillAppState: ObservableObject {
         lastStatusMessage = enabled ? "Global hotkeys enabled" : "Global hotkeys disabled"
     }
 
+    public func setElasticResizeEnabled(_ enabled: Bool) {
+        config.elasticResizeEnabled = enabled
+        persistConfig()
+        syncElasticResize()
+        lastStatusMessage = enabled ? "Elastic Resize enabled" : "Elastic Resize disabled"
+    }
+
     public func apply(preset: LayoutPreset) {
         refreshAccessibilityStatus()
         guard config.isEnabled else {
@@ -73,9 +85,64 @@ public final class SillAppState: ObservableObject {
         }
 
         let outcome = windowController.apply(preset: preset, config: config)
+        handleWindowOutcome(outcome)
+    }
+
+    public func apply(customPreset: CustomPreset) {
+        refreshAccessibilityStatus()
+        guard config.isEnabled else {
+            lastStatusMessage = "Sill is paused"
+            return
+        }
+
+        let outcome = windowController.apply(customPreset: customPreset, config: config)
+        handleWindowOutcome(outcome)
+    }
+
+    public func saveCustomPreset(_ preset: CustomPreset) -> Bool {
+        let errors = CustomPresetValidator.validate(preset)
+        guard errors.isEmpty else {
+            lastStatusMessage = "Preset name or bounds invalid"
+            return false
+        }
+        if let idx = config.customPresets.firstIndex(where: { $0.id == preset.id }) {
+            config.customPresets[idx] = preset
+        } else {
+            config.customPresets.append(preset)
+        }
+        persistConfig()
+        lastStatusMessage = "Saved preset \"\(preset.name)\""
+        return true
+    }
+
+    public func captureCurrentWindowPreset(name: String) -> CustomPreset? {
+        refreshAccessibilityStatus()
+        guard isAccessibilityTrusted else {
+            lastStatusMessage = "Accessibility permission required"
+            return nil
+        }
+        let fallbackName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Preset \(config.customPresets.count + 1)"
+            : name
+        guard let captured = windowController.captureCurrentWindowAsPreset(name: fallbackName) else {
+            lastStatusMessage = "No active window to capture"
+            return nil
+        }
+        return captured
+    }
+
+    public func deleteCustomPreset(id: String) {
+        config.customPresets.removeAll { $0.id == id }
+        persistConfig()
+        lastStatusMessage = "Preset removed"
+    }
+
+    private func handleWindowOutcome(_ outcome: WindowActionOutcome) {
         switch outcome {
         case .applied(let appliedPreset):
             lastStatusMessage = "Applied \(appliedPreset.displayName)"
+        case .appliedCustom(let name):
+            lastStatusMessage = "Applied \(name)"
         case .accessibilityPermissionRequired:
             lastStatusMessage = "Accessibility permission required"
         case .noFocusedWindow:
@@ -109,6 +176,7 @@ public final class SillAppState: ObservableObject {
     }
 
     public func quit() {
+        elasticResizeMonitor.stop()
         hotkeyManager.shutdown()
         NSApplication.shared.terminate(nil)
     }
@@ -119,6 +187,13 @@ public final class SillAppState: ObservableObject {
         hotkeyReport = hotkeyManager.register(config: config) { [weak self] preset in
             self?.apply(preset: preset)
         }
+    }
+
+    private func syncElasticResize() {
+        elasticResizeMonitor.update(
+            enabled: config.isEnabled && config.elasticResizeEnabled,
+            windowGap: config.windowGap
+        )
     }
 
     private func persistConfig() {

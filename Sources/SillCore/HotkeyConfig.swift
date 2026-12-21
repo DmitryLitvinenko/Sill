@@ -183,22 +183,50 @@ public struct HotkeyShortcut: Codable, Equatable, Hashable, Sendable {
 public struct SillConfig: Codable, Equatable, Sendable {
     public var isEnabled: Bool
     public var hotkeysEnabled: Bool
+    public var elasticResizeEnabled: Bool
     public var windowGap: Double
     public var centerRatio: Double
     public var shortcuts: [LayoutPreset: HotkeyShortcut]
+    public var customPresets: [CustomPreset]
 
     public init(
         isEnabled: Bool = true,
         hotkeysEnabled: Bool = true,
+        elasticResizeEnabled: Bool = false,
         windowGap: Double = 0,
         centerRatio: Double = 0.7,
-        shortcuts: [LayoutPreset: HotkeyShortcut]
+        shortcuts: [LayoutPreset: HotkeyShortcut],
+        customPresets: [CustomPreset] = []
     ) {
         self.isEnabled = isEnabled
         self.hotkeysEnabled = hotkeysEnabled
+        self.elasticResizeEnabled = elasticResizeEnabled
         self.windowGap = windowGap
         self.centerRatio = centerRatio
         self.shortcuts = shortcuts
+        self.customPresets = customPresets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case hotkeysEnabled
+        case elasticResizeEnabled
+        case windowGap
+        case centerRatio
+        case shortcuts
+        case customPresets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.hotkeysEnabled = try container.decodeIfPresent(Bool.self, forKey: .hotkeysEnabled) ?? true
+        self.elasticResizeEnabled = try container.decodeIfPresent(Bool.self, forKey: .elasticResizeEnabled) ?? false
+        self.windowGap = try container.decodeIfPresent(Double.self, forKey: .windowGap) ?? 0
+        self.centerRatio = try container.decodeIfPresent(Double.self, forKey: .centerRatio) ?? 0.7
+        self.shortcuts = try container.decodeIfPresent([LayoutPreset: HotkeyShortcut].self, forKey: .shortcuts)
+            ?? SillConfig.default.shortcuts
+        self.customPresets = try container.decodeIfPresent([CustomPreset].self, forKey: .customPresets) ?? []
     }
 
     public var layoutConfiguration: LayoutConfiguration {
