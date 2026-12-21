@@ -3,7 +3,7 @@
 Native macOS menu bar window manager (`com.sill.windowmanager`) written in Swift 6 using AppKit (`NSStatusItem`), SwiftUI, Accessibility API (`AXUIElement`), and Carbon global hotkeys (`RegisterEventHotKey`).
 
 - **Platform**: macOS 13.0+ (Apple Silicon)
-- **Version**: `1.1.0`
+- **Version**: `1.2.0`
 - **License**: [MIT](LICENSE)
 - **Author**: Dmitrijs Litvinenko
 
@@ -19,6 +19,7 @@ Native macOS menu bar window manager (`com.sill.windowmanager`) written in Swift
 - **Swap / Rotate Grid**: Cyclically rotates all windows through their current grid slots in one click.
 
 ### Interactive Window Modes
+- **Live Hover Preview Overlay**: Hovering over **Main + Stack**, **Tile All**, **Split by 2/3**, **Saved Layouts**, or any classic preset highlights each target zone directly on screen with app names before you click.
 - **Elastic Resize (Linked Edges)**: When enabled, resizing or pushing one window automatically shrinks or expands touching neighboring windows along the shared border — respecting each window's `minimumSize` and screen bounds (zero CPU overhead when idle).
 - **Swap Mode (Drag to Swap)**: When enabled, dragging a window and dropping it over another window instantly swaps their exact grid slots.
 
