@@ -297,10 +297,58 @@ public struct MenuBarPopoverView: View {
                 }
             }
 
-            fractionSlider(label: "X", value: $draftX, range: 0...max(0, 1.0 - draftWidth))
-            fractionSlider(label: "Y", value: $draftY, range: 0...max(0, 1.0 - draftHeight))
-            fractionSlider(label: "W", value: $draftWidth, range: 0.1...max(0.1, 1.0 - draftX))
-            fractionSlider(label: "H", value: $draftHeight, range: 0.1...max(0.1, 1.0 - draftY))
+            fractionSlider(
+                label: "X",
+                value: Binding(
+                    get: { draftX },
+                    set: { newX in
+                        draftX = min(max(newX, 0), 0.9)
+                        if draftX + draftWidth > 1.0 {
+                            draftWidth = max(0.1, ((1.0 - draftX) * 20).rounded() / 20)
+                        }
+                    }
+                ),
+                range: 0...0.9
+            )
+            fractionSlider(
+                label: "Y",
+                value: Binding(
+                    get: { draftY },
+                    set: { newY in
+                        draftY = min(max(newY, 0), 0.9)
+                        if draftY + draftHeight > 1.0 {
+                            draftHeight = max(0.1, ((1.0 - draftY) * 20).rounded() / 20)
+                        }
+                    }
+                ),
+                range: 0...0.9
+            )
+            fractionSlider(
+                label: "W",
+                value: Binding(
+                    get: { draftWidth },
+                    set: { newW in
+                        draftWidth = min(max(newW, 0.1), 1.0)
+                        if draftX + draftWidth > 1.0 {
+                            draftX = max(0, ((1.0 - draftWidth) * 20).rounded() / 20)
+                        }
+                    }
+                ),
+                range: 0.1...1.0
+            )
+            fractionSlider(
+                label: "H",
+                value: Binding(
+                    get: { draftHeight },
+                    set: { newH in
+                        draftHeight = min(max(newH, 0.1), 1.0)
+                        if draftY + draftHeight > 1.0 {
+                            draftY = max(0, ((1.0 - draftHeight) * 20).rounded() / 20)
+                        }
+                    }
+                ),
+                range: 0.1...1.0
+            )
 
             HStack {
                 Spacer()
