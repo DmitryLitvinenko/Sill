@@ -10,16 +10,25 @@ public enum WindowActionOutcome: Equatable, Sendable {
     case applyFailed
 }
 
+public enum MultiWindowActionOutcome: Equatable, Sendable {
+    case arranged(count: Int, mode: MultiWindowArrangement)
+    case accessibilityPermissionRequired
+    case noWindowsOnScreen
+}
+
 @MainActor
 public final class AccessibilityWindowController {
     private let layoutEngine: LayoutEngine
+    private let multiWindowEngine: MultiWindowLayoutEngine
     private let permissionManager: AccessibilityPermissionManager
 
     public init(
         layoutEngine: LayoutEngine = LayoutEngine(),
+        multiWindowEngine: MultiWindowLayoutEngine = MultiWindowLayoutEngine(),
         permissionManager: AccessibilityPermissionManager
     ) {
         self.layoutEngine = layoutEngine
+        self.multiWindowEngine = multiWindowEngine
         self.permissionManager = permissionManager
     }
 
@@ -49,7 +58,174 @@ public final class AccessibilityWindowController {
         }
     }
 
-    // MARK: - Display Discovery
+    public func countWindowsOnActiveDisplay() -> Int {
+        guard permissionManager.isTrusted else { return 0 }
+        return activeDisplayAndWindows()?.windows.count ?? 0
+    }
+
+    public func arrangeAllWindows(
+        mode: MultiWindowArrangement,
+        config: SillConfig
+    ) -> MultiWindowActionOutcome {
+        guard permissionManager.isTrusted else {
+            return .accessibilityPermissionRequired
+        }
+
+        guard let context = activeDisplayAndWindows(), !context.windows.isEmpty else {
+            return .noWindowsOnScreen
+        }
+
+        let managed = context.windows.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let placements = multiWindowEngine.arrange(
+            windows: managed,
+            mode: mode,
+            display: context.display,
+            config: config.layoutConfiguration
+        )
+
+        guard !placements.isEmpty else {
+            return .noWindowsOnScreen
+        }
+
+        let byID = Dictionary(uniqueKeysWithValues: context.windows.map { ($0.id, $0) })
+        var appliedCount = 0
+        for placement in placements {
+            guard let item = byID[placement.windowID] else { continue }
+            if setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable) {
+                appliedCount += 1
+            }
+        }
+
+        return appliedCount > 0
+            ? .arranged(count: appliedCount, mode: mode)
+            : .noWindowsOnScreen
+    }
+
+    // MARK: - Display & On-Screen Window Discovery
+
+    private struct DiscoveredWindow {
+        let id: String
+        let element: AXUIElement
+        let snapshot: WindowSnapshot
+    }
+
+    private func activeDisplayAndWindows() -> (display: Display, windows: [DiscoveredWindow])? {
+        let displays = currentDisplays()
+        guard !displays.isEmpty else { return nil }
+
+        let focused = focusedWindowSnapshot()
+        let activeDisplay: Display
+        if let focused {
+            activeDisplay = displayContaining(frame: focused.1.frame, in: displays)
+        } else if let primaryHeight = NSScreen.screens.first?.frame.height {
+            let mouse = NSEvent.mouseLocation
+            let mouseRect = Rect(x: Double(mouse.x), y: Double(mouse.y), width: 1, height: 1)
+            let axMouse = CoordinateConverter.appKitToAccessibility(mouseRect, primaryDisplayHeight: Double(primaryHeight))
+            activeDisplay = displayContaining(frame: axMouse, in: displays)
+        } else {
+            activeDisplay = displays[0]
+        }
+
+        let orderedPIDs = visibleApplicationPIDsInZOrder()
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+
+        var discovered: [DiscoveredWindow] = []
+        var counter = 0
+
+        for pid in orderedPIDs where pid != selfPID {
+            let appElement = AXUIElementCreateApplication(pid)
+            var windowsValue: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
+            guard status == .success, let windowArray = windowsValue as? [AXUIElement] else {
+                continue
+            }
+
+            for windowElement in windowArray {
+                guard isStandardVisibleWindow(windowElement),
+                      let snapshot = snapshotForWindow(windowElement),
+                      snapshot.isMovable,
+                      snapshot.frame.width >= 100,
+                      snapshot.frame.height >= 80
+                else {
+                    continue
+                }
+
+                let ownerDisplay = displayContaining(frame: snapshot.frame, in: displays)
+                guard ownerDisplay.id == activeDisplay.id else { continue }
+
+                counter += 1
+                discovered.append(
+                    DiscoveredWindow(
+                        id: "pid-\(pid)-win-\(counter)",
+                        element: windowElement,
+                        snapshot: snapshot
+                    )
+                )
+            }
+        }
+
+        // Ensure the currently focused window is first so it takes the primary/left slot.
+        if let focusedElement = focused?.0,
+           let focusedIndex = discovered.firstIndex(where: { CFEqual($0.element, focusedElement) }),
+           focusedIndex > 0 {
+            let item = discovered.remove(at: focusedIndex)
+            discovered.insert(item, at: 0)
+        }
+
+        return (activeDisplay, discovered)
+    }
+
+    private func visibleApplicationPIDsInZOrder() -> [pid_t] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+
+        var seen: Set<pid_t> = []
+        var ordered: [pid_t] = []
+
+        for info in infoList {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pidNumber = info[kCGWindowOwnerPID as String] as? NSNumber
+            else {
+                continue
+            }
+            let pid = pid_t(pidNumber.int32Value)
+            if seen.insert(pid).inserted {
+                ordered.append(pid)
+            }
+        }
+        return ordered
+    }
+
+    private func isStandardVisibleWindow(_ element: AXUIElement) -> Bool {
+        if let minimized = readBoolAttribute(kAXMinimizedAttribute as CFString, from: element), minimized {
+            return false
+        }
+        guard let role = readStringAttribute(kAXRoleAttribute as CFString, from: element),
+              role == (kAXWindowRole as String)
+        else {
+            return false
+        }
+        if let subrole = readStringAttribute(kAXSubroleAttribute as CFString, from: element),
+           subrole != (kAXStandardWindowSubrole as String) {
+            return false
+        }
+        return true
+    }
+
+    private func displayContaining(frame: Rect, in displays: [Display]) -> Display {
+        var bestDisplay = displays[0]
+        var bestArea = -1.0
+        for display in displays {
+            let area = frame.intersectionArea(with: display.frame)
+            if area > bestArea {
+                bestArea = area
+                bestDisplay = display
+            }
+        }
+        return bestDisplay
+    }
 
     private func currentDisplays() -> [Display] {
         let screens = NSScreen.screens
@@ -103,7 +279,9 @@ public final class AccessibilityWindowController {
     // MARK: - Focused Window Inspection & Mutation
 
     private func focusedWindowSnapshot() -> (AXUIElement, WindowSnapshot)? {
-        guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
+        guard let frontmostApp = NSWorkspace.shared.frontmostApplication,
+              frontmostApp.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        else {
             return nil
         }
 
@@ -118,6 +296,13 @@ public final class AccessibilityWindowController {
         }
         let windowElement = unsafeDowncast(value, to: AXUIElement.self)
 
+        guard let snapshot = snapshotForWindow(windowElement) else {
+            return nil
+        }
+        return (windowElement, snapshot)
+    }
+
+    private func snapshotForWindow(_ windowElement: AXUIElement) -> WindowSnapshot? {
         guard
             let position = readPointAttribute(kAXPositionAttribute as CFString, from: windowElement),
             let size = readSizeAttribute(kAXSizeAttribute as CFString, from: windowElement)
@@ -129,7 +314,7 @@ public final class AccessibilityWindowController {
         let isMovable = isAttributeSettable(kAXPositionAttribute as CFString, on: windowElement)
         let isResizable = isAttributeSettable(kAXSizeAttribute as CFString, on: windowElement)
 
-        let snapshot = WindowSnapshot(
+        return WindowSnapshot(
             frame: Rect(
                 x: Double(position.x),
                 y: Double(position.y),
@@ -140,15 +325,12 @@ public final class AccessibilityWindowController {
             isMovable: isMovable,
             isResizable: isResizable
         )
-        return (windowElement, snapshot)
     }
 
     private func setFrame(_ rect: Rect, on window: AXUIElement, resizable: Bool) -> Bool {
         let origin = CGPoint(x: rect.x, y: rect.y)
         let size = CGSize(width: rect.width, height: rect.height)
 
-        // Multi-monitor AX best practice: set size -> position -> size so macOS
-        // does not clamp dimensions against the previous monitor's bounds.
         if resizable {
             _ = writeSizeAttribute(size, to: window)
         }
@@ -158,6 +340,18 @@ public final class AccessibilityWindowController {
             return moved || resized
         }
         return moved
+    }
+
+    private func readStringAttribute(_ attribute: CFString, from element: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private func readBoolAttribute(_ attribute: CFString, from element: AXUIElement) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
+        return value as? Bool
     }
 
     private func readPointAttribute(_ attribute: CFString, from element: AXUIElement) -> CGPoint? {

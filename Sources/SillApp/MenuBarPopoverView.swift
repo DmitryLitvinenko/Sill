@@ -20,6 +20,10 @@ public struct MenuBarPopoverView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    allWindowsSection
+
+                    Divider()
+
                     presetGroup(
                         title: "Halves",
                         presets: [.leftHalf, .rightHalf, .topHalf, .bottomHalf]
@@ -101,6 +105,74 @@ public struct MenuBarPopoverView: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.orange.opacity(0.1))
         )
+    }
+
+    private var allWindowsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("All Windows on Screen")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(state.windowsOnActiveDisplay) \(state.windowsOnActiveDisplay == 1 ? "window" : "windows")")
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .padding(.horizontal, 4)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                arrangeButton(
+                    title: "Tile All",
+                    symbol: "square.grid.2x2",
+                    mode: .tileAllAuto
+                )
+                arrangeButton(
+                    title: "Split by 2",
+                    symbol: "rectangle.split.2x1",
+                    mode: .columns(2)
+                )
+                arrangeButton(
+                    title: "Split by 3",
+                    symbol: "rectangle.split.3x1",
+                    mode: .columns(3)
+                )
+                arrangeButton(
+                    title: "Main + Stack",
+                    symbol: "sidebar.left",
+                    mode: .mainAndStack
+                )
+            }
+        }
+    }
+
+    private func arrangeButton(
+        title: String,
+        symbol: String,
+        mode: MultiWindowArrangement
+    ) -> some View {
+        Button {
+            state.arrangeAll(mode: mode)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.caption)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.primary.opacity(0.06))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!state.config.isEnabled)
     }
 
     private func presetGroup(title: String, presets: [LayoutPreset]) -> some View {

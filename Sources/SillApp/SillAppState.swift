@@ -7,6 +7,7 @@ import SillCore
 public final class SillAppState: ObservableObject {
     @Published public var config: SillConfig
     @Published public private(set) var isAccessibilityTrusted: Bool
+    @Published public private(set) var windowsOnActiveDisplay: Int
     @Published public private(set) var hotkeyReport: HotkeyRegistrationReport
     @Published public private(set) var lastStatusMessage: String?
 
@@ -25,6 +26,7 @@ public final class SillAppState: ObservableObject {
         self.configURL = Self.defaultConfigURL()
         self.config = Self.loadConfig(from: self.configURL) ?? .default
         self.isAccessibilityTrusted = permissionManager.isTrusted
+        self.windowsOnActiveDisplay = self.windowController.countWindowsOnActiveDisplay()
         self.hotkeyReport = HotkeyRegistrationReport(registeredCount: 0, skippedPresets: [])
 
         syncHotkeys()
@@ -32,6 +34,7 @@ public final class SillAppState: ObservableObject {
 
     public func refreshAccessibilityStatus() {
         isAccessibilityTrusted = permissionManager.isTrusted
+        windowsOnActiveDisplay = windowController.countWindowsOnActiveDisplay()
         if isAccessibilityTrusted, lastStatusMessage == "Accessibility permission required" {
             lastStatusMessage = nil
         }
@@ -81,6 +84,27 @@ public final class SillAppState: ObservableObject {
             lastStatusMessage = Self.describe(skipReason: reason)
         case .applyFailed:
             lastStatusMessage = "Could not move or resize this window"
+        }
+    }
+
+    public func arrangeAll(mode: MultiWindowArrangement) {
+        refreshAccessibilityStatus()
+        guard config.isEnabled else {
+            lastStatusMessage = "Sill is paused"
+            return
+        }
+
+        let outcome = windowController.arrangeAllWindows(mode: mode, config: config)
+        windowsOnActiveDisplay = windowController.countWindowsOnActiveDisplay()
+
+        switch outcome {
+        case .arranged(let count, let appliedMode):
+            let noun = count == 1 ? "window" : "windows"
+            lastStatusMessage = "\(appliedMode.displayName): arranged \(count) \(noun)"
+        case .accessibilityPermissionRequired:
+            lastStatusMessage = "Accessibility permission required"
+        case .noWindowsOnScreen:
+            lastStatusMessage = "No movable windows on this screen"
         }
     }
 
