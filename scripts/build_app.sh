@@ -64,4 +64,7 @@ cp "$BUILD_DIR/Sill" "$APP_BUNDLE/Contents/MacOS/Sill"
 cp "$BUILD_DIR/libSillCore.dylib" "$APP_BUNDLE/Contents/Frameworks/libSillCore.dylib"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
-echo "Built bundle: $APP_BUNDLE"
+# Ad-hoc sign with stable bundle identifier so macOS TCC tracks Accessibility trust cleanly
+codesign --force --deep --sign - --identifier com.sill.windowmanager "$APP_BUNDLE"
+
+echo "Built and signed bundle: $APP_BUNDLE"
