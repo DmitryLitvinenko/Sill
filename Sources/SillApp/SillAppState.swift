@@ -77,6 +77,84 @@ public final class SillAppState: ObservableObject {
         lastStatusMessage = enabled ? "Elastic Resize enabled" : "Elastic Resize disabled"
     }
 
+    public func setSwapModeEnabled(_ enabled: Bool) {
+        config.swapModeEnabled = enabled
+        persistConfig()
+        syncElasticResize()
+        lastStatusMessage = enabled ? "Swap Mode enabled (drag window onto another)" : "Swap Mode disabled"
+    }
+
+    public func rotateWindows() {
+        refreshAccessibilityStatus()
+        guard config.isEnabled else {
+            lastStatusMessage = "Sill is paused"
+            return
+        }
+        guard isAccessibilityTrusted else {
+            lastStatusMessage = "Accessibility permission required"
+            return
+        }
+        let count = windowController.rotateWindowsOnActiveDisplay()
+        lastStatusMessage = count >= 2 ? "Rotated \(count) windows" : "Need at least 2 windows to swap"
+    }
+
+    public func saveCurrentLayout(name: String) -> Bool {
+        refreshAccessibilityStatus()
+        guard isAccessibilityTrusted else {
+            lastStatusMessage = "Accessibility permission required"
+            return false
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? "Layout \(config.savedLayouts.count + 1)" : trimmed
+        guard let captured = windowController.captureSavedLayout(name: finalName) else {
+            lastStatusMessage = "No movable windows on this screen"
+            return false
+        }
+        config.savedLayouts.append(captured)
+        persistConfig()
+        lastStatusMessage = "Saved \"\(captured.name)\" (\(captured.entries.count) windows)"
+        return true
+    }
+
+    public func renameSavedLayout(id: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = config.savedLayouts.firstIndex(where: { $0.id == id })
+        else {
+            return
+        }
+        config.savedLayouts[idx].name = trimmed
+        persistConfig()
+        lastStatusMessage = "Renamed to \"\(trimmed)\""
+    }
+
+    public func deleteSavedLayout(id: String) {
+        config.savedLayouts.removeAll { $0.id == id }
+        persistConfig()
+        lastStatusMessage = "Layout removed"
+    }
+
+    public func restoreSavedLayout(_ layout: SavedLayout) {
+        refreshAccessibilityStatus()
+        guard config.isEnabled else {
+            lastStatusMessage = "Sill is paused"
+            return
+        }
+        let outcome = windowController.restoreSavedLayout(layout)
+        switch outcome {
+        case .restored(let placed, let launching):
+            if launching > 0 {
+                lastStatusMessage = "Restored \(placed), launching \(launching) app(s)…"
+            } else {
+                lastStatusMessage = "Restored \"\(layout.name)\" (\(placed) windows)"
+            }
+        case .accessibilityPermissionRequired:
+            lastStatusMessage = "Accessibility permission required"
+        case .noMatchingWindows:
+            lastStatusMessage = "No matching apps found for \"\(layout.name)\""
+        }
+    }
+
     public func apply(preset: LayoutPreset) {
         refreshAccessibilityStatus()
         guard config.isEnabled else {
@@ -191,7 +269,8 @@ public final class SillAppState: ObservableObject {
 
     private func syncElasticResize() {
         elasticResizeMonitor.update(
-            enabled: config.isEnabled && config.elasticResizeEnabled,
+            elasticResize: config.isEnabled && config.elasticResizeEnabled,
+            swapMode: config.isEnabled && config.swapModeEnabled,
             windowGap: config.windowGap
         )
     }

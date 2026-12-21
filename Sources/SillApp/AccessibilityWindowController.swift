@@ -17,22 +17,31 @@ public enum MultiWindowActionOutcome: Equatable, Sendable {
     case noWindowsOnScreen
 }
 
+public enum SavedLayoutRestoreOutcome: Equatable, Sendable {
+    case restored(placedCount: Int, launchingCount: Int)
+    case accessibilityPermissionRequired
+    case noMatchingWindows
+}
+
 @MainActor
 public final class AccessibilityWindowController {
     private let layoutEngine: LayoutEngine
     private let multiWindowEngine: MultiWindowLayoutEngine
     private let coupledResizeEngine: CoupledResizeEngine
+    private let swapEngine: WindowSwapEngine
     private let permissionManager: AccessibilityPermissionManager
 
     public init(
         layoutEngine: LayoutEngine = LayoutEngine(),
         multiWindowEngine: MultiWindowLayoutEngine = MultiWindowLayoutEngine(),
         coupledResizeEngine: CoupledResizeEngine = CoupledResizeEngine(),
+        swapEngine: WindowSwapEngine = WindowSwapEngine(),
         permissionManager: AccessibilityPermissionManager
     ) {
         self.layoutEngine = layoutEngine
         self.multiWindowEngine = multiWindowEngine
         self.coupledResizeEngine = coupledResizeEngine
+        self.swapEngine = swapEngine
         self.permissionManager = permissionManager
     }
 
@@ -144,6 +153,156 @@ public final class AccessibilityWindowController {
         }
     }
 
+    public func applySwapOnDrop(
+        activeElement: AXUIElement,
+        originalFrame: Rect,
+        droppedFrame: Rect
+    ) -> Bool {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows()
+        else {
+            return false
+        }
+
+        let activeID = "active-dragged"
+        let others = context.windows.filter { !CFEqual($0.element, activeElement) }
+        guard !others.isEmpty else { return false }
+
+        let managedOthers = others.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let placements = swapEngine.swapOnDrop(
+            draggedID: activeID,
+            originalFrame: originalFrame,
+            droppedFrame: droppedFrame,
+            otherWindows: managedOthers
+        )
+        guard !placements.isEmpty else { return false }
+
+        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
+        for placement in placements {
+            if placement.windowID == activeID {
+                _ = setFrame(placement.frame, on: activeElement, resizable: true)
+            } else if let target = byID[placement.windowID] {
+                _ = setFrame(placement.frame, on: target.element, resizable: target.snapshot.isResizable)
+            }
+        }
+        return true
+    }
+
+    public func rotateWindowsOnActiveDisplay() -> Int {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows(),
+              context.windows.count >= 2
+        else {
+            return 0
+        }
+
+        let managed = context.windows.map { ManagedWindow(id: $0.id, snapshot: $0.snapshot) }
+        let placements = swapEngine.rotateFrames(windows: managed)
+        guard !placements.isEmpty else { return 0 }
+
+        let byID = Dictionary(uniqueKeysWithValues: context.windows.map { ($0.id, $0) })
+        var applied = 0
+        for placement in placements {
+            guard let item = byID[placement.windowID] else { continue }
+            if setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable) {
+                applied += 1
+            }
+        }
+        return applied
+    }
+
+    public func captureSavedLayout(name: String) -> SavedLayout? {
+        guard permissionManager.isTrusted,
+              let context = activeDisplayAndWindows(),
+              !context.windows.isEmpty
+        else {
+            return nil
+        }
+
+        let descriptors = context.windows.map {
+            LiveWindowDescriptor(
+                id: $0.id,
+                bundleIdentifier: $0.bundleIdentifier,
+                appName: $0.appName,
+                windowTitle: $0.windowTitle,
+                snapshot: $0.snapshot
+            )
+        }
+        let layout = SavedLayoutEngine.capture(
+            name: name,
+            windows: descriptors,
+            display: context.display
+        )
+        return layout.entries.isEmpty ? nil : layout
+    }
+
+    public func restoreSavedLayout(
+        _ layout: SavedLayout,
+        launchMissingApps: Bool = true
+    ) -> SavedLayoutRestoreOutcome {
+        guard permissionManager.isTrusted else {
+            return .accessibilityPermissionRequired
+        }
+
+        let displays = currentDisplays()
+        guard !displays.isEmpty else { return .noMatchingWindows }
+
+        let targetDisplay = activeDisplayAndWindows()?.display ?? displays[0]
+        let live = allVisibleWindows(across: displays)
+        let descriptors = live.map {
+            LiveWindowDescriptor(
+                id: $0.id,
+                bundleIdentifier: $0.bundleIdentifier,
+                appName: $0.appName,
+                windowTitle: $0.windowTitle,
+                snapshot: $0.snapshot
+            )
+        }
+
+        let plan = SavedLayoutEngine.restorePlan(
+            for: layout,
+            liveWindows: descriptors,
+            display: targetDisplay
+        )
+
+        let byID = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0) })
+        var placedCount = 0
+        for placement in plan.placements {
+            guard let item = byID[placement.windowID] else { continue }
+            if setFrame(placement.frame, on: item.element, resizable: item.snapshot.isResizable) {
+                AXUIElementPerformAction(item.element, kAXRaiseAction as CFString)
+                placedCount += 1
+            }
+        }
+
+        var launchingCount = 0
+        if launchMissingApps && !plan.missingBundleIdentifiers.isEmpty {
+            let workspace = NSWorkspace.shared
+            for bundleID in plan.missingBundleIdentifiers {
+                guard let appURL = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
+                    continue
+                }
+                let openConfig = NSWorkspace.OpenConfiguration()
+                openConfig.activates = false
+                workspace.openApplication(at: appURL, configuration: openConfig, completionHandler: nil)
+                launchingCount += 1
+            }
+
+            if launchingCount > 0 {
+                // Re-apply once newly launched apps have created their windows
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                    _ = self?.restoreSavedLayout(layout, launchMissingApps: false)
+                }
+            }
+        }
+
+        if placedCount == 0 && launchingCount == 0 {
+            return .noMatchingWindows
+        }
+        return .restored(placedCount: placedCount, launchingCount: launchingCount)
+    }
+
     public func countWindowsOnActiveDisplay() -> Int {
         guard permissionManager.isTrusted else { return 0 }
         return activeDisplayAndWindows()?.windows.count ?? 0
@@ -191,8 +350,58 @@ public final class AccessibilityWindowController {
 
     private struct DiscoveredWindow {
         let id: String
+        let bundleIdentifier: String
+        let appName: String
+        let windowTitle: String?
         let element: AXUIElement
         let snapshot: WindowSnapshot
+    }
+
+    private func allVisibleWindows(across displays: [Display]) -> [DiscoveredWindow] {
+        let orderedPIDs = visibleApplicationPIDsInZOrder()
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+
+        var discovered: [DiscoveredWindow] = []
+        var counter = 0
+
+        for pid in orderedPIDs where pid != selfPID {
+            let runningApp = NSRunningApplication(processIdentifier: pid)
+            let bundleID = runningApp?.bundleIdentifier ?? "pid.\(pid)"
+            let appName = runningApp?.localizedName ?? "App"
+
+            let appElement = AXUIElementCreateApplication(pid)
+            var windowsValue: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
+            guard status == .success, let windowArray = windowsValue as? [AXUIElement] else {
+                continue
+            }
+
+            for windowElement in windowArray {
+                guard isStandardVisibleWindow(windowElement),
+                      let snapshot = snapshotForWindow(windowElement),
+                      snapshot.isMovable,
+                      snapshot.frame.width >= 100,
+                      snapshot.frame.height >= 80
+                else {
+                    continue
+                }
+
+                let title = readStringAttribute(kAXTitleAttribute as CFString, from: windowElement)
+                counter += 1
+                discovered.append(
+                    DiscoveredWindow(
+                        id: "pid-\(pid)-win-\(counter)",
+                        bundleIdentifier: bundleID,
+                        appName: appName,
+                        windowTitle: title,
+                        element: windowElement,
+                        snapshot: snapshot
+                    )
+                )
+            }
+        }
+
+        return discovered
     }
 
     private func activeDisplayAndWindows() -> (display: Display, windows: [DiscoveredWindow])? {
@@ -212,42 +421,8 @@ public final class AccessibilityWindowController {
             activeDisplay = displays[0]
         }
 
-        let orderedPIDs = visibleApplicationPIDsInZOrder()
-        let selfPID = ProcessInfo.processInfo.processIdentifier
-
-        var discovered: [DiscoveredWindow] = []
-        var counter = 0
-
-        for pid in orderedPIDs where pid != selfPID {
-            let appElement = AXUIElementCreateApplication(pid)
-            var windowsValue: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
-            guard status == .success, let windowArray = windowsValue as? [AXUIElement] else {
-                continue
-            }
-
-            for windowElement in windowArray {
-                guard isStandardVisibleWindow(windowElement),
-                      let snapshot = snapshotForWindow(windowElement),
-                      snapshot.isMovable,
-                      snapshot.frame.width >= 100,
-                      snapshot.frame.height >= 80
-                else {
-                    continue
-                }
-
-                let ownerDisplay = displayContaining(frame: snapshot.frame, in: displays)
-                guard ownerDisplay.id == activeDisplay.id else { continue }
-
-                counter += 1
-                discovered.append(
-                    DiscoveredWindow(
-                        id: "pid-\(pid)-win-\(counter)",
-                        element: windowElement,
-                        snapshot: snapshot
-                    )
-                )
-            }
+        var discovered = allVisibleWindows(across: displays).filter {
+            displayContaining(frame: $0.snapshot.frame, in: displays).id == activeDisplay.id
         }
 
         // Ensure the currently focused window is first so it takes the primary/left slot.
