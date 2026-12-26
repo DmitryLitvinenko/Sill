@@ -22,6 +22,10 @@ public struct MenuBarPopoverView: View {
         VStack(alignment: .leading, spacing: 10) {
             headerSection
 
+            if let update = state.availableUpdate {
+                updateBanner(for: update)
+            }
+
             if !state.isAccessibilityTrusted {
                 accessibilityBanner
             }
@@ -92,6 +96,9 @@ public struct MenuBarPopoverView: View {
         HStack {
             Label("Sill", systemImage: "rectangle.split.2x1")
                 .font(.headline)
+            Text("v\(state.appVersion)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
             Spacer()
             Text(state.config.isEnabled ? "Active" : "Paused")
                 .font(.caption.weight(.medium))
@@ -102,6 +109,35 @@ public struct MenuBarPopoverView: View {
                 )
                 .foregroundStyle(state.config.isEnabled ? .green : .orange)
         }
+    }
+
+    private func updateBanner(for release: UpdateReleaseInfo) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Update Available: v\(release.version)", systemImage: "arrow.down.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            HStack(spacing: 8) {
+                Button(state.isInstallingUpdate ? "Installing…" : "Install & Relaunch") {
+                    state.installAvailableUpdate()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(state.isInstallingUpdate)
+
+                if release.releasePageURL != nil {
+                    Button("Notes") {
+                        state.openAvailableUpdateReleasePage()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.accentColor.opacity(0.1))
+        )
     }
 
     private var accessibilityBanner: some View {
@@ -457,15 +493,22 @@ public struct MenuBarPopoverView: View {
             }
 
             HStack {
-                Button("Accessibility Settings…") {
+                Button(state.isCheckingForUpdates ? "Checking…" : "Check for Updates…") {
+                    state.checkForUpdates(silent: false)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .disabled(state.isCheckingForUpdates || state.isInstallingUpdate)
+
+                Spacer()
+
+                Button("Accessibility…") {
                     state.openAccessibilitySettings()
                 }
                 .buttonStyle(.link)
                 .font(.caption)
 
-                Spacer()
-
-                Button("Quit Sill") {
+                Button("Quit") {
                     state.quit()
                 }
                 .buttonStyle(.bordered)

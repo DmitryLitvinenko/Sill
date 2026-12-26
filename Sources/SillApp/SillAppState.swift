@@ -10,17 +10,26 @@ public final class SillAppState: ObservableObject {
     @Published public private(set) var windowsOnActiveDisplay: Int
     @Published public private(set) var hotkeyReport: HotkeyRegistrationReport
     @Published public private(set) var lastStatusMessage: String?
+    @Published public private(set) var availableUpdate: UpdateReleaseInfo?
+    @Published public private(set) var isCheckingForUpdates = false
+    @Published public private(set) var isInstallingUpdate = false
 
     private let permissionManager: AccessibilityPermissionManager
     private let windowController: AccessibilityWindowController
     private let hotkeyManager: GlobalHotkeyManager
     private let elasticResizeMonitor: ElasticResizeMonitor
     private let previewOverlay: LayoutPreviewOverlayController
+    private let updateManager: UpdateManager
     private let configURL: URL?
+
+    public var appVersion: String {
+        updateManager.currentAppVersion
+    }
 
     public init(
         permissionManager: AccessibilityPermissionManager = AccessibilityPermissionManager(),
-        hotkeyManager: GlobalHotkeyManager = GlobalHotkeyManager()
+        hotkeyManager: GlobalHotkeyManager = GlobalHotkeyManager(),
+        updateManager: UpdateManager = UpdateManager()
     ) {
         self.permissionManager = permissionManager
         let controller = AccessibilityWindowController(permissionManager: permissionManager)
@@ -28,6 +37,7 @@ public final class SillAppState: ObservableObject {
         self.hotkeyManager = hotkeyManager
         self.elasticResizeMonitor = ElasticResizeMonitor(windowController: controller)
         self.previewOverlay = LayoutPreviewOverlayController()
+        self.updateManager = updateManager
         self.configURL = Self.defaultConfigURL()
         self.config = Self.loadConfig(from: self.configURL) ?? .default
         self.isAccessibilityTrusted = permissionManager.isTrusted
@@ -36,6 +46,12 @@ public final class SillAppState: ObservableObject {
 
         syncHotkeys()
         syncElasticResize()
+
+        // Silent background update check shortly after launch
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            self?.checkForUpdates(silent: true)
+        }
     }
 
     public func refreshAccessibilityStatus() {
@@ -278,6 +294,65 @@ public final class SillAppState: ObservableObject {
         case .noWindowsOnScreen:
             lastStatusMessage = "No movable windows on this screen"
         }
+    }
+
+    public func checkForUpdates(silent: Bool = false) {
+        guard !isCheckingForUpdates, !isInstallingUpdate else { return }
+        isCheckingForUpdates = true
+        if !silent {
+            lastStatusMessage = "Checking for updates…"
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.updateManager.checkForUpdates()
+            self.isCheckingForUpdates = false
+
+            switch result {
+            case .available(let release):
+                self.availableUpdate = release
+                if !silent {
+                    self.lastStatusMessage = "Update v\(release.version) available"
+                }
+            case .upToDate(let current):
+                self.availableUpdate = nil
+                if !silent {
+                    self.lastStatusMessage = "Sill v\(current) is up to date"
+                }
+            case .failed(let message):
+                if !silent {
+                    self.lastStatusMessage = "Update check failed: \(message)"
+                }
+            }
+        }
+    }
+
+    public func installAvailableUpdate() {
+        guard let release = availableUpdate, !isInstallingUpdate else { return }
+        hidePreview()
+        isInstallingUpdate = true
+        lastStatusMessage = "Downloading Sill v\(release.version)…"
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.updateManager.downloadAndInstall(release)
+            self.isInstallingUpdate = false
+
+            switch result {
+            case .relaunching:
+                self.lastStatusMessage = "Installing v\(release.version) and relaunching…"
+                self.quit()
+            case .revealedInFinder:
+                self.lastStatusMessage = "Update downloaded and opened in Finder"
+            case .failed(let message):
+                self.lastStatusMessage = "Update failed: \(message)"
+            }
+        }
+    }
+
+    public func openAvailableUpdateReleasePage() {
+        guard let url = availableUpdate?.releasePageURL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     public func quit() {
